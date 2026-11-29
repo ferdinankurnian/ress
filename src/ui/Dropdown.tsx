@@ -1,13 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
-  Animated,
-  Easing,
   Modal,
   Pressable,
   useWindowDimensions,
   View,
   type ViewStyle,
 } from "react-native";
+import Animated, { interpolate, runOnJS, useAnimatedStyle, useReducedMotion, useSharedValue, withSpring, withTiming, type SharedValue } from "react-native-reanimated";
+import { spring, timing } from "../theme/motion";
 import { resolveDropdownAnchor, type DropdownAnchor, type Resolved } from "./dropdownAnchor";
 
 /**
@@ -81,27 +81,20 @@ export function Dropdown({
   );
 }
 
-const OPEN_MS = 180;
-const CLOSE_MS = 140;
-
 function useDropdownAnimation(visible: boolean) {
   const [mounted, setMounted] = useState(visible);
-  const progress = useRef(new Animated.Value(visible ? 1 : 0)).current;
+  const progress = useSharedValue(visible ? 1 : 0);
+  const reducedMotion = useReducedMotion();
 
   useEffect(() => {
     if (visible) setMounted(true);
-    Animated.timing(progress, {
-      toValue: visible ? 1 : 0,
-      duration: visible ? OPEN_MS : CLOSE_MS,
-      easing: Easing.out(Easing.cubic),
-      useNativeDriver: true,
-      isInteraction: false,
-    }).start(({ finished }) => {
-      if (finished && !visible) setMounted(false);
-    });
-  }, [visible, progress]);
+    const finish = (done?: boolean) => { if (done && !visible) setMounted(false); };
+    progress.value = reducedMotion
+      ? withTiming(visible ? 1 : 0, timing.fade, (done) => runOnJS(finish)(done))
+      : withSpring(visible ? 1 : 0, spring.snappy, (done) => runOnJS(finish)(done));
+  }, [visible, progress, reducedMotion]);
 
-  return { mounted, progress };
+  return { mounted, progress, reducedMotion };
 }
 
 function useHeldAnchor(resolved: Resolved | null) {
@@ -120,15 +113,21 @@ function useHeldContent(content: unknown) {
 
 function MenuBox({
   progress,
+  reducedMotion,
   shown,
   menuStyle,
   children,
 }: {
-  progress: Animated.Value;
+  progress: SharedValue<number>;
+  reducedMotion: boolean;
   shown: Resolved;
   menuStyle?: ViewStyle;
   children: React.ReactNode;
 }) {
+  const animatedStyle = useAnimatedStyle(() => ({
+    opacity: progress.value,
+    transform: reducedMotion ? [] : [{ scale: interpolate(progress.value, [0, 1], [0.92, 1]) }],
+  }));
   return (
     <Animated.View
       style={[
@@ -138,21 +137,10 @@ function MenuBox({
           // Content dictates width. Without this the full-screen overlay makes
           // the box stretch edge-to-edge.
           alignSelf: "flex-start",
-          opacity: progress,
         },
         shown.style,
-        {
-          transform: [
-            {
-              scale: progress.interpolate({
-                inputRange: [0, 1],
-                outputRange: [0.92, 1],
-              }),
-            },
-          ],
-          // Relative to the menu box — opens/closes from the trigger.
-          transformOrigin: shown.transformOrigin,
-        },
+        { transformOrigin: shown.transformOrigin },
+        animatedStyle,
       ]}
     >
       {children}
@@ -184,7 +172,7 @@ function ModalDropdown({
   content?: unknown;
   render: (content: unknown) => React.ReactNode;
 }) {
-  const { mounted, progress } = useDropdownAnimation(visible);
+  const { mounted, progress, reducedMotion } = useDropdownAnimation(visible);
   const shown = useHeldAnchor(resolved);
   const heldContent = useHeldContent(content);
 
@@ -197,7 +185,7 @@ function ModalDropdown({
         onPress={onClose}
         accessibilityLabel={accessibilityLabel}
       >
-        <MenuBox progress={progress} shown={shown} menuStyle={menuStyle}>
+        <MenuBox progress={progress} reducedMotion={reducedMotion} shown={shown} menuStyle={menuStyle}>
           {render(heldContent)}
         </MenuBox>
       </Pressable>
@@ -223,7 +211,7 @@ function InlineDropdown({
   content?: unknown;
   render: (content: unknown) => React.ReactNode;
 }) {
-  const { mounted, progress } = useDropdownAnimation(visible);
+  const { mounted, progress, reducedMotion } = useDropdownAnimation(visible);
   const shown = useHeldAnchor(resolved);
   const heldContent = useHeldContent(content);
 
@@ -237,7 +225,7 @@ function InlineDropdown({
         accessibilityLabel={accessibilityLabel}
         onPress={onClose}
       />
-      <MenuBox progress={progress} shown={shown} menuStyle={menuStyle}>
+      <MenuBox progress={progress} reducedMotion={reducedMotion} shown={shown} menuStyle={menuStyle}>
         {render(heldContent)}
       </MenuBox>
     </View>

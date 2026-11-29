@@ -27,6 +27,9 @@ Ress is a mobile-only RSS and Atom reader built with Expo, React Native, and Typ
 ## Working rules
 
 - Use `bun add` and `bun remove` for dependency changes. Do not edit dependency entries in `package.json` by hand.
+- Use the Android build scripts in `package.json`: `bun run start` starts Metro, `bun run android` builds/runs the local development app, `bun run android:preview:apk` and `bun run android:production:apk` create local release APKs, and `bun run eas:development`, `bun run eas:preview`, and `bun run eas:production` submit builds to EAS.
+- The local release APK scripts write to `android/app/build/outputs/apk/release/app-release.apk`; copy or rename each APK before building another variant if both files are needed.
+- Build variants are selected through `APP_VARIANT` and use separate Android IDs: `.dev`, `.preview`, and the unsuffixed production ID. Keep the EAS Android prebuild hook so the checked-in `android/` project gets the selected variant before compilation.
 - Preserve unrelated working changes; the checkout may already contain work in progress.
 - Keep native modules guarded for Expo Go and internal test environments. Those fallbacks do not imply support for additional product platforms.
 - Make durable native changes through Expo config, config plugins, or the existing dependency patch rather than generated native files.

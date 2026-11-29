@@ -1,6 +1,13 @@
 import type { ExpoConfig } from "expo/config";
+const variant = process.env.APP_VARIANT ?? "production";
+const isDevelopment = variant === "development";
+const isPreview = variant === "preview";
+const appName = isDevelopment ? "Ress (Dev)" : isPreview ? "Ress (Preview)" : "Ress";
+const appSuffix = isDevelopment ? ".dev" : isPreview ? ".preview" : "";
+const appScheme = isDevelopment ? "ress-dev" : isPreview ? "ress-preview" : "ress";
+const appIconBackground = isDevelopment ? "#B9E3FF" : isPreview ? "#FFFFFF" : "#F5D547";
 const config: ExpoConfig = {
-  name: "Ress",
+  name: appName,
   slug: "ress",
   owner: "iydheko",
   extra: {
@@ -8,18 +15,18 @@ const config: ExpoConfig = {
       projectId: "db0949c0-e075-48f6-a625-4236f69a61ed",
     },
   },
-  scheme: "ress",
+  scheme: appScheme,
   version: "1.2.0",
   orientation: "portrait",
   userInterfaceStyle: "automatic",
   icon: "./assets/icon.png",
   android: {
     allowBackup: false,
-    package: "dev.iydheko.ress",
+    package: `dev.iydheko.ress${appSuffix}`,
     adaptiveIcon: {
       foregroundImage: "./assets/adaptive-icon.png",
       monochromeImage: "./assets/android-icon-monochrome.png",
-      backgroundColor: "#F5D547",
+      backgroundColor: appIconBackground,
     },
   },
   ios: { bundleIdentifier: "dev.iydheko.ress", supportsTablet: true },

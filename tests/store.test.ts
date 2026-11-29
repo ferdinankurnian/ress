@@ -35,6 +35,19 @@ test("existing subscriptions survive the clean-install default change", async ()
   await put(keys.sources, sources);
   expect((await loadLibrary()).sources).toEqual(sources);
 });
+test("per-feed thumbnail preference persists without changing the source", async () => {
+  const sources = [
+    {
+      id: "https://quiet.test/rss",
+      title: "Quiet feed",
+      url: "https://quiet.test/rss",
+      category: "Feeds",
+      hideThumbnails: true,
+    },
+  ];
+  await put(keys.sources, sources);
+  expect((await loadLibrary()).sources).toEqual(sources);
+});
 test("theme preference persists and older settings default to Device", async () => {
   await put(keys.settings, { largeType: true });
   expect((await loadLibrary()).settings.theme).toBe("device");

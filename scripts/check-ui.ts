@@ -165,6 +165,20 @@ await expect(
 ).toHaveCount(0);
 await expect(page.getByLabel("Article image")).toBeVisible();
 await page.screenshot({ path: `${output}/feed.png` });
+// The per-feed toggle hides thumbnails for that source only.
+await page.getByRole("tab", { name: "Sources", exact: true }).click();
+await page.getByRole("button", { name: "Edit Renamed source" }).click();
+await page.getByLabel("Hide post thumbnails").click();
+await page.getByRole("button", { name: "Save changes", exact: true }).click();
+await page.getByRole("tab", { name: "Feed", exact: true }).click();
+await expect(page.getByLabel("Article image")).toHaveCount(0);
+await page.getByRole("tab", { name: "Sources", exact: true }).click();
+await page.getByRole("button", { name: "Edit Renamed source" }).click();
+await expect(page.getByLabel("Hide post thumbnails")).toBeChecked();
+await page.getByLabel("Hide post thumbnails").click();
+await page.getByRole("button", { name: "Save changes", exact: true }).click();
+await page.getByRole("tab", { name: "Feed", exact: true }).click();
+await expect(page.getByLabel("Article image")).toBeVisible();
 await expect(page.getByTestId("page-header")).toHaveCSS(
   "border-bottom-color",
   "rgba(0, 0, 0, 0)",

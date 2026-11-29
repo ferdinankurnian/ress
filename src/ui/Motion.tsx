@@ -1,14 +1,17 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import {
-  AccessibilityInfo,
-  Animated,
-  Easing,
-  Modal,
-  PanResponder,
-  StyleSheet,
-  View,
-  useWindowDimensions,
-} from "react-native";
+import React, { useEffect, useRef, useState } from "react";
+import { Modal, StyleSheet, useWindowDimensions, View } from "react-native";
+import { Gesture, GestureDetector, GestureHandlerRootView } from "react-native-gesture-handler";
+import Animated, {
+  interpolate,
+  runOnJS,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withSpring,
+  withTiming,
+  type SharedValue,
+} from "react-native-reanimated";
+import { spring, timing } from "../theme/motion";
 
 export function Scene({
   children,
@@ -19,48 +22,26 @@ export function Scene({
   children: React.ReactNode;
   scene: string;
   animateOnMount?: boolean;
-  /** Fade in as well as slide up, for content that changes within a tab. */
   fade?: boolean;
 }) {
-  const progress = useRef(new Animated.Value(animateOnMount ? 0 : 1)).current;
+  const reducedMotion = useReducedMotion();
+  const progress = useSharedValue(animateOnMount ? 0 : 1);
   const first = useRef(true);
-  useLayoutEffect(() => {
+  useEffect(() => {
     if (first.current) {
       first.current = false;
       if (!animateOnMount) return;
     }
-    progress.stopAnimation();
-    progress.setValue(0);
-    const animation = Animated.timing(progress, {
-      toValue: 1,
-      duration: 240,
-      easing: Easing.out(Easing.cubic),
-      useNativeDriver: true,
-      isInteraction: false,
-    });
-    animation.start();
-    return () => animation.stop();
-  }, [scene, progress, animateOnMount]);
-  return (
-    <Animated.View
-      testID="page-scene"
-      collapsable={false}
-      style={{
-        flex: 1,
-        opacity: fade ? progress : 1,
-        transform: [
-          {
-            translateY: progress.interpolate({
-              inputRange: [0, 1],
-              outputRange: [20, 0],
-            }),
-          },
-        ],
-      }}
-    >
-      {children}
-    </Animated.View>
-  );
+    progress.value = 0;
+    progress.value = reducedMotion
+      ? withTiming(1, timing.fade)
+      : withSpring(1, spring.smooth);
+  }, [scene, progress, animateOnMount, reducedMotion]);
+  const style = useAnimatedStyle(() => ({
+    opacity: fade || reducedMotion ? progress.value : 1,
+    transform: [{ translateY: reducedMotion ? 0 : 20 * (1 - progress.value) }],
+  }));
+  return <Animated.View testID="page-scene" style={[{ flex: 1 }, style]}>{children}</Animated.View>;
 }
 
 export function MotionModal({
@@ -75,234 +56,161 @@ export function MotionModal({
   onClose: () => void;
   children: React.ReactNode;
   drawer?: boolean;
-  /**
-   * Scale pivot for the pop animation. Context menus pass the pressed
-   * element's position so the menu grows out of it instead of the screen
-   * corner.
-   */
   transformOrigin?: string;
-  /** Runs after the close animation finishes, for state the surface needs
-   * while it is still animating out (such as a menu's anchor). */
   onClosed?: () => void;
 }) {
   const [mounted, setMounted] = useState(visible);
+  const [animating, setAnimating] = useState(false);
   const closed = useRef(onClosed);
   closed.current = onClosed;
-  const progress = useRef(new Animated.Value(0)).current;
-  const drag = useRef(new Animated.Value(0)).current;
+  const first = useRef(true);
   const closing = useRef(onClose);
   closing.current = onClose;
+  const requestClose = () => closing.current();
+  const reducedMotion = useReducedMotion();
+  const progress = useSharedValue(0);
+  const drag = useSharedValue(0);
+  const closeVelocity = useSharedValue(0);
+  const { width, height } = useWindowDimensions();
+
   useEffect(() => {
+    if (first.current) {
+      first.current = false;
+      if (!visible) return;
+    }
+    setAnimating(true);
     if (visible) {
       setMounted(true);
-      drag.setValue(0);
+      drag.value = 0;
+      closeVelocity.value = 0;
     }
-    Animated.timing(progress, {
-      toValue: visible ? 1 : 0,
-      duration: visible ? 420 : 320,
-      easing: Easing.out(Easing.cubic),
-      useNativeDriver: true,
-    }).start(({ finished }) => {
-      if (finished && !visible) {
+    const finish = (completed?: boolean) => {
+      if (!completed) return;
+      setAnimating(false);
+      if (!visible) {
         setMounted(false);
         closed.current?.();
       }
+    };
+    progress.value = reducedMotion
+      ? withTiming(visible ? 1 : 0, timing.fade, (done) => runOnJS(finish)(done))
+      : withSpring(visible ? 1 : 0, { ...spring.sheet, velocity: visible ? 0 : closeVelocity.value }, (done) => runOnJS(finish)(done));
+  }, [visible, reducedMotion, progress, drag]);
+
+  const pan = Gesture.Pan()
+    .enabled(drawer)
+    .activeOffsetY(8)
+    .failOffsetX([-12, 12])
+    .onUpdate((event) => { drag.value = Math.max(0, event.translationY); })
+    .onEnd((event) => {
+      if (event.translationY > 90 || event.velocityY > 800) {
+        closeVelocity.value = event.velocityY / Math.max(height, 1);
+        runOnJS(requestClose)();
+      } else {
+        drag.value = withSpring(0, { ...spring.smooth, velocity: event.velocityY });
+      }
+    })
+    .onFinalize((event, success) => {
+      if (!success) drag.value = withSpring(0, { ...spring.smooth, velocity: event.velocityY });
     });
-  }, [visible]);
-  const pan = useRef(
-    PanResponder.create({
-      onMoveShouldSetPanResponder: (_, g) =>
-        g.dy > 8 && Math.abs(g.dy) > Math.abs(g.dx),
-      onPanResponderMove: (_, g) => drag.setValue(Math.max(0, g.dy)),
-      onPanResponderRelease: (_, g) => {
-        if (g.dy > 90 || g.vy > 0.8) closing.current();
-        else
-          Animated.spring(drag, {
-            toValue: 0,
-            damping: 28,
-            stiffness: 250,
-            useNativeDriver: true,
-          }).start();
-      },
-      onPanResponderTerminate: () =>
-        Animated.spring(drag, { toValue: 0, useNativeDriver: true }).start(),
-    }),
-  ).current;
+
+  const backdropStyle = useAnimatedStyle(() => ({ opacity: interpolate(progress.value, [0, 1], [0, drawer ? 0.4 : 0.15]) }));
+  const surfaceStyle = useAnimatedStyle(() => ({
+    opacity: reducedMotion || !drawer ? progress.value : 1,
+    transform: drawer
+      ? [{ translateY: drag.value + (reducedMotion ? 0 : (1 - progress.value) * Math.max(height, 900)) }]
+      : [{ translateX: reducedMotion ? 0 : (1 - progress.value) * Math.min(width, 720) }],
+  }));
+
   return (
-    <Modal
-      transparent
-      visible={mounted}
-      animationType="none"
-      onRequestClose={onClose}
-    >
-      <View style={{ flex: 1 }}>
-        <Animated.View
-          pointerEvents="none"
-          style={{
-            position: "absolute",
-            inset: 0,
-            backgroundColor: "#000",
-            opacity: progress.interpolate({
-              inputRange: [0, 1],
-              outputRange: [0, drawer ? 0.4 : 0.15],
-            }),
-          }}
-        />
-        <Animated.View
-          {...(drawer ? pan.panHandlers : {})}
-          // Composite the surface and its shadow together during the fade.
-          needsOffscreenAlphaCompositing={!drawer}
-          renderToHardwareTextureAndroid={!drawer}
-          collapsable={false}
-          style={{
-            flex: 1,
-            opacity: drawer ? 1 : progress,
-            transform: drawer
-              ? [
-                  {
-                    translateY: Animated.add(
-                      drag,
-                      progress.interpolate({
-                        inputRange: [0, 1],
-                        outputRange: [900, 0],
-                      }),
-                    ),
-                  },
-                ]
-              : [
-                  {
-                    translateX: progress.interpolate({
-                      inputRange: [0, 1],
-                      outputRange: [12, 0],
-                    }),
-                  },
-                  {
-                    translateY: progress.interpolate({
-                      inputRange: [0, 1],
-                      outputRange: [-12, 0],
-                    }),
-                  },
-                  {
-                    scale: progress.interpolate({
-                      inputRange: [0, 1],
-                      outputRange: [0.92, 1],
-                    }),
-                  },
-                ],
-            transformOrigin,
-          }}
-        >
-          {children}
-        </Animated.View>
-      </View>
+    <Modal transparent visible={mounted} animationType="none" onRequestClose={onClose}>
+      <GestureHandlerRootView style={{ flex: 1 }}>
+        <View style={{ flex: 1 }}>
+          <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: "#000" }, backdropStyle]} />
+          <GestureDetector gesture={pan}>
+            <Animated.View
+              needsOffscreenAlphaCompositing={!drawer}
+              renderToHardwareTextureAndroid={!drawer || animating}
+              collapsable={false}
+              style={[{ flex: 1, transformOrigin }, surfaceStyle]}
+            >
+              {children}
+            </Animated.View>
+          </GestureDetector>
+        </View>
+      </GestureHandlerRootView>
     </Modal>
   );
 }
 
-/** How far the page underneath drifts left during a push, as a fraction of width. */
-export const SLIDE_PARALLAX = 0.3;
-
-/**
- * Keep a pushed page mounted until its return animation completes.
- *
- * iOS-style: the incoming page slides in from the right while the page under
- * it drifts left by {@link SLIDE_PARALLAX}. Pass the same `progress` value to
- * the underlay via {@link slideUnderlayX} so both layers stay in lockstep.
- */
+const SLIDE_PARALLAX = 0.08;
 export function SlidePage({
   visible,
   backgroundColor,
   children,
   testID,
   progress: externalProgress,
+  onSettled,
 }: {
   visible: boolean;
   backgroundColor: string;
-  testID?: string;
   children: React.ReactNode;
-  /** Shared 0→1 progress. Parent applies underlay parallax with this. */
-  progress?: Animated.Value;
+  testID?: string;
+  progress?: SharedValue<number>;
+  onSettled?: (visible: boolean) => void;
 }) {
   const [mounted, setMounted] = useState(visible);
-  const [reducedMotion, setReducedMotion] = useState(false);
+  const [animating, setAnimating] = useState(false);
+  const reducedMotion = useReducedMotion();
+  const settled = useRef(onSettled);
+  settled.current = onSettled;
   const { width } = useWindowDimensions();
-  const internalProgress = useRef(new Animated.Value(0)).current;
+  const internalProgress = useSharedValue(0);
   const progress = externalProgress ?? internalProgress;
   const screen = Math.min(width, 720);
 
   useEffect(() => {
-    let active = true;
-    void AccessibilityInfo.isReduceMotionEnabled()
-      .then((value) => {
-        if (active) setReducedMotion(value);
-      })
-      .catch(() => {});
-    const listener = AccessibilityInfo.addEventListener(
-      "reduceMotionChanged",
-      setReducedMotion,
-    );
-    return () => {
-      active = false;
-      listener.remove();
-    };
-  }, []);
-
-  useLayoutEffect(() => {
     if (visible && !mounted) {
       setMounted(true);
       return;
     }
     if (!mounted) return;
-    const animation = Animated.timing(progress, {
-      toValue: visible ? 1 : 0,
-      duration: reducedMotion ? 0 : visible ? 320 : 260,
-      easing: Easing.out(Easing.cubic),
-      useNativeDriver: true,
-    });
-    animation.start(({ finished }) => {
-      if (finished && !visible) setMounted(false);
-    });
-    return () => animation.stop();
+    setAnimating(true);
+    const finish = (completed?: boolean) => {
+      if (!completed) return;
+      setAnimating(false);
+      settled.current?.(visible);
+      if (!visible) setMounted(false);
+    };
+    progress.value = reducedMotion
+      ? withTiming(visible ? 1 : 0, timing.fade, (done) => runOnJS(finish)(done))
+      : withSpring(visible ? 1 : 0, spring.smooth, (done) => runOnJS(finish)(done));
   }, [visible, mounted, progress, reducedMotion]);
 
+  const style = useAnimatedStyle(() => ({
+    opacity: reducedMotion ? progress.value : 1,
+    transform: [{ translateX: reducedMotion ? 0 : (1 - progress.value) * screen }],
+  }));
   if (!mounted) return null;
-
   return (
     <Animated.View
       testID={testID}
+      collapsable={false}
+      renderToHardwareTextureAndroid={animating}
       accessibilityViewIsModal={visible}
       aria-hidden={!visible}
       accessibilityElementsHidden={!visible}
       importantForAccessibility={visible ? "auto" : "no-hide-descendants"}
       pointerEvents={visible ? "auto" : "none"}
-      style={[
-        StyleSheet.absoluteFill,
-        {
-          backgroundColor,
-          transform: [
-            {
-              translateX: progress.interpolate({
-                inputRange: [0, 1],
-                outputRange: [screen, 0],
-              }),
-            },
-          ],
-        },
-      ]}
+      style={[StyleSheet.absoluteFill, { backgroundColor }, style]}
     >
       {children}
     </Animated.View>
   );
 }
 
-/** translateX for the page sitting under a {@link SlidePage}. */
-export function slideUnderlayX(
-  progress: Animated.Value,
-  width: number,
-): Animated.AnimatedInterpolation<string | number> {
+export function slideUnderlayX(progress: SharedValue<number>, width: number) {
+  "worklet";
   const screen = Math.min(width, 720);
-  return progress.interpolate({
-    inputRange: [0, 1],
-    outputRange: [0, -screen * SLIDE_PARALLAX],
-  });
+  return -progress.value * screen * SLIDE_PARALLAX;
 }

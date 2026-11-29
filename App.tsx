@@ -9,12 +9,9 @@ import React, {
 } from "react";
 import {
   ActivityIndicator,
-  Animated,
-  Easing,
   GestureResponderEvent,
   Image,
   KeyboardAvoidingView,
-  PanResponder,
   AppState,
   BackHandler,
   FlatList,
@@ -26,13 +23,27 @@ import {
   ScrollView,
   Share,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
   useColorScheme,
   useWindowDimensions,
 } from "react-native";
-import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
+import { Gesture, GestureDetector, GestureHandlerRootView } from "react-native-gesture-handler";
+import Animated, {
+  interpolate,
+  FadeIn,
+  FadeOut,
+  LinearTransition,
+  runOnJS,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withSpring,
+  withTiming,
+} from "react-native-reanimated";
+import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import * as SystemUI from "expo-system-ui";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
@@ -112,6 +123,7 @@ import {
 import { pinWidget, updateWidgets, widgetAvailable } from "./src/widget/bridge";
 import { toast, Toaster } from "./src/ui/Toaster";
 import { theme, colorsFor, resolveTheme, type Palette } from "./src/ui/theme";
+import { pressMotion, spring, timing } from "./src/theme/motion";
 import type { PreparedArticle, ThumbnailLayout } from "./src/ui/articleImages";
 import { prepareArticleImages } from "./src/ui/prepareArticleImages";
 const f = theme.font;
@@ -143,7 +155,7 @@ function Favicon({
   title: string;
   size?: number;
 }) {
-  const { c, s } = useTheme();
+  const { s } = useTheme();
   const [failed, setFailed] = useState(false);
   useEffect(() => setFailed(false), [uri]);
   return (
@@ -225,7 +237,7 @@ function ReorderSources({ items, onChange, disabled, onDragging }: {
   const callbacks = useRef({ onChange, onDragging, disabled });
   callbacks.current = { onChange, onDragging, disabled };
   const [active, setActive] = useState<string | null>(null);
-  const y = useRef(new Animated.Value(0)).current;
+  const y = useSharedValue(0);
   const offset = useRef(0);
   const bounds = useRef({ top: 0, height: 0 });
   const drag = useRef<{ id: string; start: number; scroll: number; dy: number; finger: number } | null>(null);
@@ -235,7 +247,7 @@ function ReorderSources({ items, onChange, disabled, onDragging }: {
     if (!current) return;
     const position = Math.max(0, Math.min((latest.current.length - 1) * SOURCE_ROW_HEIGHT,
       current.start + current.dy + offset.current - current.scroll));
-    y.setValue(position);
+    y.value = position;
     const from = latest.current.findIndex(item => item.id === current.id);
     const next = moveItem(latest.current, from, Math.round(position / SOURCE_ROW_HEIGHT));
     if (next !== latest.current) {
@@ -257,7 +269,7 @@ function ReorderSources({ items, onChange, disabled, onDragging }: {
     if (callbacks.current.disabled) return;
     const index = latest.current.findIndex(item => item.id === id);
     drag.current = { id, start: index * SOURCE_ROW_HEIGHT, scroll: offset.current, dy: 0, finger };
-    y.setValue(index * SOURCE_ROW_HEIGHT);
+    y.value = index * SOURCE_ROW_HEIGHT;
     setActive(id);
     callbacks.current.onDragging(true);
     viewport.current?.measureInWindow((_x, top, _width, height) => {
@@ -295,32 +307,56 @@ function ReorderSources({ items, onChange, disabled, onDragging }: {
   );
 }
 function ReorderSource({ source, index, count, active, y, disabled, start, move, finish, shift }: {
-  source: Source; index: number; count: number; active: boolean; y: Animated.Value; disabled: boolean;
+  source: Source; index: number; count: number; active: boolean; y: { value: number }; disabled: boolean;
   start: (finger: number) => void; move: (dy: number, finger: number) => void;
   finish: () => void; shift: (direction: number) => void;
 }) {
   const { c, s } = useTheme();
   const latest = useRef({ start, move, finish, disabled });
   latest.current = { start, move, finish, disabled };
-  const pan = useRef(PanResponder.create({
-    onStartShouldSetPanResponder: () => !latest.current.disabled,
-    onPanResponderGrant: event => latest.current.start(event.nativeEvent.pageY),
-    onPanResponderMove: (_event, gesture) => latest.current.move(gesture.dy, gesture.moveY),
-    onPanResponderRelease: () => latest.current.finish(),
-    onPanResponderTerminate: () => latest.current.finish(),
-    onPanResponderTerminationRequest: () => false,
-  })).current;
+  const origin = useSharedValue(index * SOURCE_ROW_HEIGHT);
+  const startOnJS = (finger: number) => latest.current.start(finger);
+  const moveOnJS = (dy: number, finger: number) => latest.current.move(dy, finger);
+  const finishOnJS = () => latest.current.finish();
+  const pan = Gesture.Pan()
+    .enabled(!disabled)
+    .onStart((event) => {
+      origin.value = index * SOURCE_ROW_HEIGHT;
+      y.value = origin.value;
+      runOnJS(startOnJS)(event.absoluteY);
+    })
+    .onUpdate((event) => {
+      y.value = origin.value + event.translationY;
+      runOnJS(moveOnJS)(event.translationY, event.absoluteY);
+    })
+    .onEnd((event) => {
+      y.value = withSpring(index * SOURCE_ROW_HEIGHT, { ...spring.smooth, velocity: event.velocityY });
+      runOnJS(finishOnJS)();
+    })
+    .onFinalize((event, success) => {
+      if (!success) {
+        y.value = withSpring(index * SOURCE_ROW_HEIGHT, { ...spring.smooth, velocity: event.velocityY });
+        runOnJS(finishOnJS)();
+      }
+    });
+  const reducedMotion = useReducedMotion();
+  const rowStyle = useAnimatedStyle(() => ({
+    transform: [{ translateY: active ? y.value : index * SOURCE_ROW_HEIGHT }],
+  }));
   return (
-    <Animated.View style={[s.sourceRow, {
+    <Animated.View
+      layout={reducedMotion
+        ? LinearTransition.duration(timing.fade.duration)
+        : LinearTransition.springify().stiffness(spring.smooth.stiffness).damping(spring.smooth.damping).mass(spring.smooth.mass)}
+      style={[s.sourceRow, {
       position: "absolute", left: 0, right: 0, top: 0, height: SOURCE_ROW_HEIGHT,
       paddingVertical: 0, paddingRight: 4, borderBottomWidth: StyleSheet.hairlineWidth,
       borderBottomColor: c.rule, backgroundColor: active ? c.surface : c.paper,
       zIndex: active ? 1 : 0, elevation: active ? 4 : 0,
-      transform: [{ translateY: active ? y : index * SOURCE_ROW_HEIGHT }],
-    }]}>
+    }, rowStyle]}>
       <Favicon uri={source.customIcon || source.icon || googleFaviconUrl(source.url)} title={source.title} size={32} />
       <Text style={[s.sourceTitle, { flex: 1 }]} numberOfLines={1}>{source.title}</Text>
-      <View {...pan.panHandlers} accessible accessibilityRole="adjustable"
+      <GestureDetector gesture={pan}><View accessible accessibilityRole="adjustable"
         accessibilityLabel={`Reorder ${source.title}`} accessibilityHint="Swipe up or down to move this source"
         accessibilityValue={{ min: 1, max: count, now: index + 1 }}
         accessibilityState={{ disabled }}
@@ -328,7 +364,7 @@ function ReorderSource({ source, index, count, active, y, disabled, start, move,
         onAccessibilityAction={event => { if (!disabled) shift(event.nativeEvent.actionName === "increment" ? 1 : -1); }}
         style={{ width: 48, height: 48, alignItems: "center", justifyContent: "center", opacity: disabled ? 0.4 : 1 }}>
         <Equal size={24} color={active ? c.ink : c.muted} strokeWidth={1.7} />
-      </View>
+      </View></GestureDetector>
     </Animated.View>
   );
 }
@@ -344,50 +380,35 @@ function SourceRow({
   disabled: boolean;
 }) {
   const { c, s } = useTheme();
-  const offset = useRef(new Animated.Value(0)).current;
-  const contentOpacity = useRef(new Animated.Value(1)).current;
+  const offset = useSharedValue(0);
+  const contentOpacity = useSharedValue(1);
+  const [isPressed, setIsPressed] = useState(false);
   const fadeContent = (pressed: boolean) => {
-    Animated.timing(contentOpacity, {
-      toValue: pressed ? 0.55 : 1,
-      duration: pressed ? 120 : 180,
-      easing: Easing.out(Easing.cubic),
-      useNativeDriver: true,
-    }).start();
+    contentOpacity.value = withTiming(pressed ? 0.55 : 1, timing.fade);
   };
-  const open = useRef(false);
+  const open = useSharedValue(false);
   const swiping = useRef(false);
-  const pan = useRef(
-    PanResponder.create({
-      onMoveShouldSetPanResponder: (_, g) =>
-        Math.abs(g.dx) > 12 && Math.abs(g.dx) > Math.abs(g.dy) * 1.5,
-      onPanResponderGrant: () => {
-        swiping.current = true;
-      },
-      onPanResponderMove: (_, g) =>
-        offset.setValue(
-          Math.max(-76, Math.min(0, g.dx + (open.current ? -76 : 0))),
-        ),
-      onPanResponderRelease: (_, g) => {
-        open.current = g.dx < -30 || (open.current && g.dx < 30);
-        Animated.spring(offset, {
-          toValue: open.current ? -76 : 0,
-          useNativeDriver: true,
-          bounciness: 0,
-        }).start();
-      },
-      onPanResponderTerminate: () => {
-        Animated.spring(offset, {
-          toValue: open.current ? -76 : 0,
-          useNativeDriver: true,
-        }).start();
-      },
-    }),
-  ).current;
+  const markSwiping = () => { swiping.current = true; };
+  const pan = Gesture.Pan()
+    .activeOffsetX([-12, 12])
+    .failOffsetY([-8, 8])
+    .onStart(() => runOnJS(markSwiping)())
+    .onUpdate((event) => {
+      offset.value = Math.max(-76, Math.min(0, event.translationX + (open.value ? -76 : 0)));
+    })
+    .onEnd((event) => {
+      open.value = event.translationX < -30 || (open.value && event.translationX < 30);
+      offset.value = withSpring(open.value ? -76 : 0, { ...spring.smooth, velocity: event.velocityX });
+    })
+    .onFinalize((event, success) => {
+      if (!success) offset.value = withSpring(open.value ? -76 : 0, { ...spring.smooth, velocity: event.velocityX });
+    });
+  const deleteStyle = useAnimatedStyle(() => ({ opacity: interpolate(offset.value, [-76, 0], [1, 0], "clamp") }));
+  const rowStyle = useAnimatedStyle(() => ({ transform: [{ translateX: offset.value }] }));
+  const contentStyle = useAnimatedStyle(() => ({ opacity: contentOpacity.value }));
   return (
     <View style={s.swipeRow}>
-      <Animated.View
-        style={[s.deleteSource, { opacity: offset.interpolate({ inputRange: [-76, 0], outputRange: [1, 0], extrapolate: "clamp" }) }]}
-      >
+      <Animated.View style={[s.deleteSource, deleteStyle]}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={`Remove ${source.title}`}
@@ -398,10 +419,7 @@ function SourceRow({
         <Trash2 color={c.white} size={22} />
       </Pressable>
       </Animated.View>
-      <Animated.View
-        {...pan.panHandlers}
-        style={{ backgroundColor: c.paper, transform: [{ translateX: offset }] }}
-      >
+      <GestureDetector gesture={pan}><Animated.View style={[{ width: "100%", backgroundColor: isPressed ? c.pressedSurface : c.paper }, rowStyle]}>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={`Edit ${source.title}`}
@@ -411,9 +429,10 @@ function SourceRow({
           }}
           onPressIn={() => {
             swiping.current = false;
+            setIsPressed(true);
             fadeContent(true);
           }}
-          onPressOut={() => fadeContent(false)}
+          onPressOut={() => { setIsPressed(false); fadeContent(false); }}
           onPress={() => {
             if (!swiping.current) onEdit();
           }}
@@ -421,13 +440,12 @@ function SourceRow({
           style={s.sourceRow}
         >
           <Animated.View
-            style={{
+            style={[{
               flex: 1,
               flexDirection: "row",
               alignItems: "center",
               gap: 14,
-              opacity: contentOpacity,
-            }}
+            }, contentStyle]}
           >
             <Favicon
               uri={
@@ -441,7 +459,7 @@ function SourceRow({
             </Text>
           </Animated.View>
         </Pressable>
-      </Animated.View>
+      </Animated.View></GestureDetector>
     </View>
   );
 }
@@ -454,6 +472,7 @@ function ArticlePressable({
   onLongPress,
   selected,
   source = false,
+  lead = false,
 }: {
   children: React.ReactNode;
   label: string;
@@ -461,47 +480,52 @@ function ArticlePressable({
   onLongPress?: (event: GestureResponderEvent) => void;
   selected?: boolean;
   source?: boolean;
+  lead?: boolean;
 }) {
-  const { s } = useTheme();
-  const progress = useRef(new Animated.Value(0)).current;
+  const { c, s } = useTheme();
+  const [isPressed, setIsPressed] = useState(false);
+  const progress = useSharedValue(0);
+  const reducedMotion = useReducedMotion();
   const animatePress = (pressed: boolean) => {
-    Animated.timing(progress, {
-      toValue: pressed ? 1 : 0,
-      duration: pressed ? 120 : 180,
-      easing: Easing.out(Easing.cubic),
-      useNativeDriver: true,
-    }).start();
+    progress.value = reducedMotion
+      ? withTiming(pressed ? 1 : 0, timing.fade)
+      : pressed
+        ? withTiming(1, { ...timing.fade, duration: pressMotion.duration })
+        : withSpring(0, pressMotion.spring);
   };
+  const pressStyle = useAnimatedStyle(() => ({
+    opacity: reducedMotion ? interpolate(progress.value, [0, 1], [1, 0.75]) : 1,
+    transform: [{ scale: reducedMotion ? 1 : interpolate(progress.value, [0, 1], [1, pressMotion.scale]) }],
+  }));
 
-  return (
+  const pressable = (
     <AnimatedPressable
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={{ selected }}
       onLongPress={onLongPress}
       onPress={onPress}
-      onPressIn={() => animatePress(true)}
-      onPressOut={() => animatePress(false)}
+      onPressIn={() => { setIsPressed(true); animatePress(true); }}
+      onPressOut={() => { setIsPressed(false); animatePress(false); }}
       style={[
         source ? s.sourceOption : s.articleTarget,
-        {
-          opacity: progress.interpolate({
-            inputRange: [0, 1],
-            outputRange: [1, 0.94],
-          }),
-          transform: [
-            {
-              scale: progress.interpolate({
-                inputRange: [0, 1],
-                outputRange: [1, 0.985],
-              }),
-            },
-          ],
-        },
+        pressStyle,
       ]}
     >
       {children}
     </AnimatedPressable>
+  );
+
+  return source ? pressable : (
+    <View
+      style={[
+        s.articlePressArea,
+        lead && s.leadArticle,
+        isPressed && { backgroundColor: c.pressedSurface },
+      ]}
+    >
+      {pressable}
+    </View>
   );
 }
 
@@ -511,30 +535,35 @@ function SettingsRow({
   ...props
 }: React.ComponentProps<typeof Pressable>) {
   const { s } = useTheme();
-  const opacity = useRef(new Animated.Value(1)).current;
+  const opacity = useSharedValue(1);
+  const scale = useSharedValue(1);
+  const reducedMotion = useReducedMotion();
   const fade = (pressed: boolean) => {
-    Animated.timing(opacity, {
-      toValue: pressed ? 0.55 : 1,
-      duration: pressed ? 120 : 180,
-      easing: Easing.out(Easing.cubic),
-      useNativeDriver: true,
-    }).start();
+    opacity.value = withTiming(pressed ? 0.82 : 1, timing.fade);
+    scale.value = pressed && !reducedMotion
+      ? withTiming(pressMotion.scale, { ...timing.fade, duration: pressMotion.duration })
+      : withSpring(1, pressMotion.spring);
   };
+  const styleAnimated = useAnimatedStyle(() => ({ opacity: opacity.value, transform: [{ scale: scale.value }] }));
   return (
     <Pressable
       {...props}
-      style={(state) => [s.settingRow, typeof style === "function" ? style(state) : style]}
+      style={(state) => [
+        s.settingRow,
+        state.pressed && s.settingRowPressed,
+        typeof style === "function" ? style(state) : style,
+      ]}
       onPressIn={() => fade(true)}
       onPressOut={() => fade(false)}
     >
       <Animated.View
-        style={{
+        style={[{
           flex: 1,
           flexDirection: "row",
           alignItems: "center",
           gap: 12,
-          opacity,
-        }}
+          paddingHorizontal: 16,
+        }, styleAnimated]}
       >
         {typeof children === "function"
           ? children({ pressed: false })
@@ -548,6 +577,7 @@ function Action({
   label,
   icon: Icon,
   onPress,
+  iconSize = 22,
   active = false,
   disabled = false,
   readerAction = false,
@@ -555,27 +585,40 @@ function Action({
   label: string;
   icon: typeof Rss;
   onPress: () => void;
+  iconSize?: number;
   active?: boolean;
   disabled?: boolean;
   readerAction?: boolean;
 }) {
   const { c, s } = useTheme();
+  const press = useSharedValue(1);
+  const [isPressed, setIsPressed] = useState(false);
+  const reducedMotion = useReducedMotion();
+  const feedback = useAnimatedStyle(() => ({ transform: [{ scale: reducedMotion ? 1 : press.value }] }));
+  const setPressed = (pressed: boolean) => {
+    press.value = pressed && !reducedMotion
+      ? withTiming(pressMotion.scale, { ...timing.fade, duration: pressMotion.duration })
+      : withSpring(1, pressMotion.spring);
+  };
   return (
-    <Pressable
+    <AnimatedPressable
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={{ disabled, selected: active }}
       disabled={disabled}
       onPress={(event) => { event.stopPropagation(); onPress(); }}
-      style={({ pressed }) => [
+      onPressIn={() => { setIsPressed(true); setPressed(true); }}
+      onPressOut={() => { setIsPressed(false); setPressed(false); }}
+      style={[
         s.iconButton,
         active && !readerAction && Icon !== Bookmark && Icon !== Glasses && s.selected,
-        pressed && s.pressed,
+        isPressed && { backgroundColor: c.pressedSurface },
         disabled && s.disabled,
+        feedback,
       ]}
     >
       <Icon
-        size={22}
+        size={iconSize}
         color={
           active
             ? (readerAction || Icon === Bookmark)
@@ -585,10 +628,10 @@ function Action({
               ? c.muted
               : c.ink
         }
-        strokeWidth={1.7}
+        strokeWidth={iconSize > 22 ? 2.1 : 1.7}
         fill={active && (Icon === Bookmark || Icon === Glasses) ? c.yellow : c.transparent}
       />
-    </Pressable>
+    </AnimatedPressable>
   );
 }
 function Button({
@@ -605,34 +648,49 @@ function Button({
   compact?: boolean;
 }) {
   const { c, s } = useTheme();
+  const press = useSharedValue(1);
+  const [isPressed, setIsPressed] = useState(false);
+  const reducedMotion = useReducedMotion();
+  const feedback = useAnimatedStyle(() => ({ transform: [{ scale: reducedMotion ? 1 : press.value }] }));
+  const setPressed = (pressed: boolean) => {
+    press.value = pressed && !reducedMotion
+      ? withTiming(pressMotion.scale, { ...timing.fade, duration: pressMotion.duration })
+      : withSpring(1, pressMotion.spring);
+  };
   return (
-    <Pressable
+    <AnimatedPressable
       accessibilityRole="button"
       accessibilityState={{ disabled }}
       disabled={disabled}
       onPress={onPress}
-      style={({ pressed }) => [
+      onPressIn={() => { setIsPressed(true); setPressed(true); }}
+      onPressOut={() => { setIsPressed(false); setPressed(false); }}
+      style={[
         s.button,
         compact && s.compactButton,
         quiet && s.quiet,
-        pressed && s.pressed,
+        isPressed && { backgroundColor: c.pressedSurface },
         disabled && s.disabled,
+        feedback,
       ]}
     >
       <Text style={[s.buttonText, quiet && { color: c.ink }]}>{title}</Text>
-    </Pressable>
+    </AnimatedPressable>
   );
 }
 void SplashScreen.preventAutoHideAsync().catch(() => {});
 
 export default function App() {
   return (
-    <SafeAreaProvider>
-      <RessApp />
-    </SafeAreaProvider>
+    <GestureHandlerRootView style={{ flex: 1 }}>
+      <SafeAreaProvider>
+        <RessApp />
+      </SafeAreaProvider>
+    </GestureHandlerRootView>
   );
 }
 function RessApp() {
+  const insets = useSafeAreaInsets();
   const [fonts, fontError] = useFonts({
     Vollkorn_600SemiBold,
     HankenGrotesk_400Regular,
@@ -648,12 +706,23 @@ function RessApp() {
   const [widgetThumbWidth, setWidgetThumbWidth] = useState(0);
   const { width: windowWidth } = useWindowDimensions();
   // Shared push progress so the page underneath drifts left with the sheet.
-  const readerSlide = useRef(new Animated.Value(0)).current;
-  const settingsSlide = useRef(new Animated.Value(0)).current;
-  const licenseSlide = useRef(new Animated.Value(0)).current;
+  const readerSlide = useSharedValue(0);
+  const settingsSlide = useSharedValue(0);
+  const licenseSlide = useSharedValue(0);
   // Posts-only motion when the source filter changes. The picker lives in the
   // list header and scrolls with content — it must not take part in this.
-  const postsMotion = useRef(new Animated.Value(1)).current;
+  const postsMotion = useSharedValue(1);
+  const reducedMotion = useReducedMotion();
+  const postsAnimatedStyle = useAnimatedStyle(() => ({
+    opacity: postsMotion.value,
+    transform: [{ translateY: reducedMotion ? 0 : 20 * (1 - postsMotion.value) }],
+  }));
+  const mainUnderlayStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: slideUnderlayX(settingsSlide, windowWidth) + slideUnderlayX(readerSlide, windowWidth) }],
+  }));
+  const licenseUnderlayStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: slideUnderlayX(licenseSlide, windowWidth) }],
+  }));
   // Chip frames for the source context menu, measured when it opens.
   const chipRefs = useRef(
     new Map<string, React.ComponentRef<typeof View>>(),
@@ -741,6 +810,9 @@ function RessApp() {
   const [sourceQuery, setSourceQuery] = useState("");
   const [sourceFilter, setSourceFilter] = useState("all");
   const [selected, setSelected] = useState<Article | null>(null);
+  // The WebView waits for the push to finish before mounting, so Chromium
+  // start-up never competes with the slide for main-thread frames.
+  const [readerEntered, setReaderEntered] = useState(false);
   const lastArticle = useRef(selected);
   if (selected) lastArticle.current = selected;
   const readerArticle = selected ?? lastArticle.current;
@@ -781,6 +853,7 @@ function RessApp() {
   const [sourceCategory, setSourceCategory] = useState("Feeds");
   const [url, setUrl] = useState("");
   const [customIcon, setCustomIcon] = useState("");
+  const [hideThumbnails, setHideThumbnails] = useState(false);
   const [previewUrl, setPreviewUrl] = useState("");
   const [feedTitlePreview, setFeedTitlePreview] = useState("");
   useEffect(() => {
@@ -951,16 +1024,11 @@ function RessApp() {
   }, [sourceFilter, tab]);
   useLayoutEffect(() => {
     if (tab !== "Feed") return;
-    postsMotion.stopAnimation();
-    postsMotion.setValue(0);
-    Animated.timing(postsMotion, {
-      toValue: 1,
-      duration: 240,
-      easing: Easing.out(Easing.cubic),
-      useNativeDriver: true,
-      isInteraction: false,
-    }).start();
-  }, [sourceFilter, tab, postsMotion]);
+    postsMotion.value = 0;
+    postsMotion.value = reducedMotion
+      ? withTiming(1, timing.fade)
+      : withSpring(1, spring.smooth);
+  }, [sourceFilter, tab, postsMotion, reducedMotion]);
   async function persist<T>(key: string, value: T) {
     try {
       await put(key, value);
@@ -975,6 +1043,7 @@ function RessApp() {
     setReadingMode(mode);
     setPageUrl(article.url);
     setPageCanGoBack(false);
+    setReaderEntered(false);
     setSelected(article);
     if (!readRef.current.includes(article.id)) {
       const next = [...readRef.current, article.id];
@@ -1134,6 +1203,7 @@ function RessApp() {
           sourceTitle.trim() || new URL(valid).hostname.replace(/^www\./, ""),
         category: sourceCategory.trim() || "Feeds",
         customIcon: customIcon || undefined,
+        hideThumbnails: hideThumbnails || undefined,
       };
       const details = await fetchSourceDetails(source);
       source.title = sourceTitle.trim() || details.title;
@@ -1196,6 +1266,7 @@ function RessApp() {
         url: valid,
         category: sourceCategory.trim() || "Feeds",
         customIcon: customIcon || undefined,
+        hideThumbnails: hideThumbnails || undefined,
       };
       if (valid !== editing.url) {
         const fetched = await fetchSource(nextSource);
@@ -1242,6 +1313,7 @@ function RessApp() {
     setUrl(source.url);
     setSourceCategory(source.category);
     setCustomIcon(source.customIcon || "");
+    setHideThumbnails(!!source.hideThumbnails);
     setPreviewUrl(source.icon || googleFaviconUrl(source.url));
     setSheet("edit");
   }
@@ -1262,6 +1334,9 @@ function RessApp() {
     setRead(next);
     void persist(keys.read, next).then(() => updateWidgets());
   }
+  const hiddenThumbnailSources = new Set(
+    sources.filter((source) => source.hideThumbnails).map((source) => source.id),
+  );
   const filteredSources = sources.filter((source) =>
     `${source.title} ${source.url} ${source.category}`
       .toLowerCase()
@@ -1275,7 +1350,9 @@ function RessApp() {
           .includes(query.toLowerCase())
       : activeIds.has(a.sourceId) &&
         (sourceFilter === "all" || a.sourceId === sourceFilter),
-  );
+  ).map((a) => hiddenThumbnailSources.has(a.sourceId)
+    ? { ...a, thumbnailLayout: "hidden" as const }
+    : a);
   if ((!fonts && !fontError) || !ready) return null;
   // Source chips live in the list header so they scroll with the posts.
   // Filter changes animate posts only via postsMotion — not this bar.
@@ -1421,7 +1498,7 @@ function RessApp() {
                 {(held) =>
                   isAll ? (
                     <Pressable
-                      style={s.menuItem}
+                      style={({ pressed }) => [s.menuItem, pressed && s.menuItemPressed]}
                       accessibilityRole="button"
                       onPress={() => {
                         setAllMenu(false);
@@ -1435,7 +1512,7 @@ function RessApp() {
                   ) : (
                     <>
                       <Pressable
-                        style={s.menuItem}
+                        style={({ pressed }) => [s.menuItem, pressed && s.menuItemPressed]}
                         accessibilityRole="button"
                         onPress={() => {
                           setSourceContext(null);
@@ -1449,7 +1526,7 @@ function RessApp() {
                         <Text style={s.settingTitle}>Mark all as read</Text>
                       </Pressable>
                       <Pressable
-                        style={s.menuItem}
+                        style={({ pressed }) => [s.menuItem, pressed && s.menuItemPressed]}
                         accessibilityRole="button"
                         onPress={() => {
                           setSourceContext(null);
@@ -1508,6 +1585,7 @@ function RessApp() {
             {tab === "Settings" && settingsPage !== "main" ? (
               <Action
                 icon={ChevronLeft}
+                iconSize={28}
                 label={settingsPage === "License" ? "Back to About" : "Back to Settings"}
                 onPress={() => setSettingsPage(settingsPage === "License" ? "About" : "main")}
               />
@@ -1573,25 +1651,24 @@ function RessApp() {
                 }
                 renderItem={({ item, index }) => (
                   <Animated.View
-                    style={[
-                      s.article,
-                      index === 0 && s.leadArticle,
-                      tab === "Feed" && {
-                        opacity: postsMotion,
-                        transform: [
-                          {
-                            translateY: postsMotion.interpolate({
-                              inputRange: [0, 1],
-                              outputRange: [20, 0],
-                            }),
-                          },
-                        ],
-                      },
-                    ]}
+                    layout={reducedMotion
+                      ? LinearTransition.duration(timing.fade.duration)
+                      : LinearTransition.springify().stiffness(spring.smooth.stiffness).damping(spring.smooth.damping).mass(spring.smooth.mass)}
+                    style={s.article}
                   >
+                  <Animated.View
+                    entering={reducedMotion
+                      ? FadeIn.duration(timing.fade.duration).easing(timing.fade.easing)
+                      : FadeIn.springify().stiffness(spring.smooth.stiffness).damping(spring.smooth.damping).mass(spring.smooth.mass)}
+                    exiting={reducedMotion
+                      ? FadeOut.duration(timing.fade.duration).easing(timing.fade.easing)
+                      : FadeOut.springify().stiffness(spring.smooth.stiffness).damping(spring.smooth.damping).mass(spring.smooth.mass)}
+                  >
+                  <Animated.View style={tab === "Feed" ? postsAnimatedStyle : undefined}>
                     <ArticlePressable
                       label={`Read ${item.title}`}
                       onPress={() => openArticle(item)}
+                      lead={index === 0}
                     >
                       <ArticleBody uri={item.image} layout={item.thumbnailLayout} metadata={
                       <View style={s.articleMeta}>
@@ -1647,65 +1724,70 @@ function RessApp() {
                     </View>
                     </ArticlePressable>
                   </Animated.View>
+                  </Animated.View>
+                  </Animated.View>
                 )}
                 ListEmptyComponent={
                   <Animated.View
-                    style={[
-                      s.empty,
-                      tab === "Feed" && {
-                        opacity: postsMotion,
-                        transform: [
-                          {
-                            translateY: postsMotion.interpolate({
-                              inputRange: [0, 1],
-                              outputRange: [20, 0],
-                            }),
-                          },
-                        ],
-                      },
-                    ]}
+                    layout={reducedMotion
+                      ? LinearTransition.duration(timing.fade.duration)
+                      : LinearTransition.springify().stiffness(spring.smooth.stiffness).damping(spring.smooth.damping).mass(spring.smooth.mass)}
+                    style={s.empty}
                   >
+                  <Animated.View
+                    entering={reducedMotion
+                      ? FadeIn.duration(timing.fade.duration).easing(timing.fade.easing)
+                      : FadeIn.springify().stiffness(spring.smooth.stiffness).damping(spring.smooth.damping).mass(spring.smooth.mass)}
+                    exiting={reducedMotion
+                      ? FadeOut.duration(timing.fade.duration).easing(timing.fade.easing)
+                      : FadeOut.springify().stiffness(spring.smooth.stiffness).damping(spring.smooth.damping).mass(spring.smooth.mass)}
+                    style={s.emptyEntry}
+                  >
+                  <Animated.View style={[s.emptyItems, busy && s.emptyLoading]}>
                     {busy ? (
                       <>
                         <ActivityIndicator color={c.ink} />
-                        <Text style={s.emptyTitle}>
-                          Gathering your edition.
-                        </Text>
                         <View style={s.skeleton} />
                         <View style={[s.skeleton, { width: "65%" }]} />
                       </>
                     ) : (
                       <>
                         <Rss size={32} color={c.muted} />
-                        <Text style={s.emptyTitle}>
-                          {(tab === "Saved" && query) ||
-                          (tab === "Feed" && sourceFilter !== "all")
-                            ? "No stories match."
-                            : tab === "Saved"
-                              ? "No saved articles yet."
+                        <View style={s.emptyCopyGroup}>
+                          <Text style={s.emptyTitle}>
+                            {(tab === "Saved" && query) ||
+                            (tab === "Feed" && sourceFilter !== "all")
+                              ? "No stories match."
+                              : tab === "Saved"
+                                ? "No saved articles yet."
+                                : sources.length
+                                  ? "No articles yet."
+                                  : "Your feed starts here."}
+                          </Text>
+                          <Text style={[s.body, s.emptyCopy]}>
+                            {tab === "Saved"
+                              ? "Tap the bookmark on any story to keep it here, even offline."
                               : sources.length
-                                ? "No articles yet."
-                                : "Your feed starts here."}
-                        </Text>
-                        <Text style={s.body}>
-                          {tab === "Saved"
-                            ? "Tap the bookmark on any story to keep it here, even offline."
-                            : sources.length
-                              ? "Pull down to refresh your feeds."
-                              : "Add a feed or import your OPML file."}
-                        </Text>
+                                ? "Pull down to refresh your feeds."
+                                : "Add a feed or import your OPML file."}
+                          </Text>
+                        </View>
                         {tab === "Feed" ? (
-                          <Button
-                            title={
-                              sources.length ? "Refresh feeds" : "Add sources"
-                            }
-                            onPress={() =>
-                              sources.length ? void sync() : setTab("Sources")
-                            }
-                          />
+                          <View style={s.emptyAction}>
+                            <Button
+                              title={
+                                sources.length ? "Refresh feeds" : "Add sources"
+                              }
+                              onPress={() =>
+                                sources.length ? void sync() : setTab("Sources")
+                              }
+                            />
+                          </View>
                         ) : null}
                       </>
                     )}
+                  </Animated.View>
+                  </Animated.View>
                   </Animated.View>
                 }
               />
@@ -1767,14 +1849,14 @@ function RessApp() {
                     {!sources.length ? (
                       <View style={s.empty}>
                         <Text style={s.emptyTitle}>No sources yet.</Text>
-                        <Text style={s.body}>
+                        <Text style={[s.body, s.emptyCopy]}>
                           Tap + to add a feed or import OPML.
                         </Text>
                       </View>
                     ) : !filteredSources.length ? (
                       <View style={s.empty}>
                         <Text style={s.emptyTitle}>No sources found.</Text>
-                        <Text style={s.body}>
+                        <Text style={[s.body, s.emptyCopy]}>
                           Try another name or search term.
                         </Text>
                       </View>
@@ -2152,29 +2234,36 @@ function RessApp() {
                     setQuery("");
                     setSourceMenu(false);
                   }}
-                  style={({ pressed }) => [s.navItem, pressed && s.pressed]}
+                  style={({ pressed }) => [s.navItem, pressed && s.navPressed]}
                 >
-                  <View
-                    collapsable={false}
-                    style={[
-                      s.navIcon,
-                      {
-                        backgroundColor:
-                          tab === name ? c.yellow : c.transparent,
-                        borderRadius: 20,
-                        overflow: "hidden",
-                      },
-                    ]}
-                  >
-                    <Icon
-                      size={22}
-                      strokeWidth={tab === name ? 2.2 : 1.6}
-                      color={tab === name ? c.accentInk : c.ink}
-                    />
-                  </View>
-                  <Text style={[s.navLabel, tab === name && s.bold]}>
-                    {name}
-                  </Text>
+                  {({ pressed }) => (
+                    <>
+                      <View
+                        collapsable={false}
+                        style={[
+                          s.navIcon,
+                          {
+                            backgroundColor:
+                              tab === name ? c.yellow : c.transparent,
+                            borderRadius: 20,
+                            overflow: "hidden",
+                          },
+                          pressed && {
+                            backgroundColor: c.pressedSurface,
+                          },
+                        ]}
+                      >
+                        <Icon
+                          size={22}
+                          strokeWidth={tab === name ? 2.2 : 1.6}
+                          color={tab === name ? c.accentInk : c.ink}
+                        />
+                      </View>
+                      <Text style={[s.navLabel, tab === name && s.bold]}>
+                        {name}
+                      </Text>
+                    </>
+                  )}
                 </Pressable>
               ))}
             </View>
@@ -2188,18 +2277,13 @@ function RessApp() {
         <StatusBar style={dark ? "light" : "dark"} />
         <View style={s.shell}>
           <Animated.View
-            style={{
+            collapsable={false}
+            renderToHardwareTextureAndroid={
+              !!selected || (tab === "Settings" && settingsPage !== "main")
+            }
+            style={[{
               flex: 1,
-              // Drift left under both settings push and reader push (iOS stack).
-              transform: [
-                {
-                  translateX: Animated.add(
-                    slideUnderlayX(settingsSlide, windowWidth),
-                    slideUnderlayX(readerSlide, windowWidth),
-                  ),
-                },
-              ],
-            }}
+            }, mainUnderlayStyle]}
             aria-hidden={!!selected || (tab === "Settings" && settingsPage !== "main")}
             accessibilityElementsHidden={!!selected || (tab === "Settings" && settingsPage !== "main")}
             importantForAccessibility={selected || (tab === "Settings" && settingsPage !== "main") ? "no-hide-descendants" : "auto"}
@@ -2214,10 +2298,11 @@ function RessApp() {
             progress={settingsSlide}
           >
             <Animated.View
-              style={{
+              collapsable={false}
+              renderToHardwareTextureAndroid={settingsPage === "License"}
+              style={[{
                 flex: 1,
-                transform: [{ translateX: slideUnderlayX(licenseSlide, windowWidth) }],
-              }}
+              }, licenseUnderlayStyle]}
             >
               <SafeAreaView edges={["bottom"]} style={{ flex: 1 }}
                 aria-hidden={!!selected || settingsPage === "License"}
@@ -2247,6 +2332,7 @@ function RessApp() {
             visible={!!selected}
             backgroundColor={c.paper}
             progress={readerSlide}
+            onSettled={setReaderEntered}
           >
           {readerArticle ? (
             <SafeAreaView
@@ -2264,6 +2350,7 @@ function RessApp() {
                 >
                   <Action
                     icon={ChevronLeft}
+                    iconSize={28}
                     label={readingMode === "web" && pageCanGoBack ? "Back to previous page" : "Back to stories"}
                     onPress={() => { if (!articleContent.current?.goBack()) setSelected(null); }}
                   />
@@ -2303,6 +2390,7 @@ function RessApp() {
                     url={readerArticle.url}
                     mode={readingMode}
                     colors={c}
+                    mountWeb={readerEntered || !selected}
                     onNavigation={(url, canGoBack) => { setPageUrl(url); setPageCanGoBack(canGoBack); }}
                     onOpenBrowser={(url) => { void openExternalBrowser(url).catch(() => setConfirmation({ title: "Could not open browser", message: "Please try again." })); }}
                     renderReading={({ page, loading, unavailable, retry }) => loading && !page ? (
@@ -2339,9 +2427,10 @@ function RessApp() {
                         {page?.title || readerArticle.title}
                       </Text>
                       <Text style={s.small}>{page?.byline || dateLabel(readerArticle.date)}</Text>
-                      {!isGitHubRelease(page?.url || readerArticle.url) && (
-                        <Thumbnail uri={page ? page.image : readerArticle.image} />
-                      )}
+                      {!isGitHubRelease(page?.url || readerArticle.url) &&
+                        !sources.find((source) => source.id === readerArticle.sourceId)?.hideThumbnails && (
+                          <Thumbnail uri={page ? page.image : readerArticle.image} />
+                        )}
                       <View style={s.readerRule} />
                       <Text
                         selectable
@@ -2374,7 +2463,7 @@ function RessApp() {
                   accessibilityLabel="Close article options"
                 >
                       <Pressable
-                        style={s.menuItem}
+                        style={({ pressed }) => [s.menuItem, pressed && s.menuItemPressed]}
                         accessibilityRole="button"
                         onPress={() => {
                           setReaderMenu(false);
@@ -2389,7 +2478,7 @@ function RessApp() {
                         <Text style={s.settingTitle}>Share</Text>
                       </Pressable>
                       <Pressable
-                        style={s.menuItem}
+                        style={({ pressed }) => [s.menuItem, pressed && s.menuItemPressed]}
                         accessibilityRole="button"
                         onPress={() => {
                           setReaderMenu(false);
@@ -2404,7 +2493,7 @@ function RessApp() {
                       </Pressable>
                       <View style={s.readerMenuRule} />
                       <Pressable
-                        style={s.menuItem}
+                        style={({ pressed }) => [s.menuItem, pressed && s.menuItemPressed]}
                         accessibilityRole="button"
                         onPress={() => {
                           setReaderMenu(false);
@@ -2442,7 +2531,7 @@ function RessApp() {
           accessibilityLabel="Close source menu"
         >
               <Pressable
-                style={s.menuItem}
+                style={({ pressed }) => [s.menuItem, pressed && s.menuItemPressed]}
                 accessibilityRole="button"
                 onPress={() => {
                   setSourceMenu(false);
@@ -2451,6 +2540,7 @@ function RessApp() {
                   setSourceCategory("Feeds");
                   setEditing(null);
                   setCustomIcon("");
+                  setHideThumbnails(false);
                   setPreviewUrl("");
                   setSheet("add");
                 }}
@@ -2459,7 +2549,7 @@ function RessApp() {
                 <Text style={s.settingTitle}>Add feed</Text>
               </Pressable>
               <Pressable
-                style={s.menuItem}
+                style={({ pressed }) => [s.menuItem, pressed && s.menuItemPressed]}
                 accessibilityRole="button"
                 onPress={() => {
                   setSourceMenu(false);
@@ -2508,11 +2598,12 @@ function RessApp() {
                 />
               </View>
               <ScrollView
+                style={s.sheetScroll}
                 keyboardShouldPersistTaps="handled"
                 contentContainerStyle={s.sheetContent}
               >
                 {displayedSheet === "add" || displayedSheet === "edit" ? (
-                  <View style={s.addForm}>
+                  <View style={s.sheetBody}>
                     <View style={s.iconEditor}>
                       <Pressable
                         accessibilityRole="button"
@@ -2566,76 +2657,81 @@ function RessApp() {
                         </Pressable>
                       ) : null}
                     </View>
-                    <Text style={s.settingTitle}>
-                      Name{displayedSheet === "add" ? " (optional)" : ""}
-                    </Text>
-                    <TextInput
-                      accessibilityLabel="Source name"
-                      style={s.urlInput}
-                      value={sourceTitle}
-                      onChangeText={setSourceTitle}
-                      placeholder={feedTitlePreview || "Source name"}
-                      placeholderTextColor={c.muted}
-                      editable={!sourceBusy}
-                    />
-                    <Text style={s.settingTitle}>Feed URL</Text>
-                    <TextInput
-                      accessibilityLabel="Feed URL"
-                      style={s.urlInput}
-                      value={url}
-                      onChangeText={setUrl}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      keyboardType="url"
-                      placeholder="https://example.com/feed.xml"
-                      placeholderTextColor={c.muted}
-                      editable={!sourceBusy}
-                    />
+                    <View style={s.formFields}>
+                      <View style={s.formField}>
+                        <Text style={s.settingTitle}>
+                          Name{displayedSheet === "add" ? " (optional)" : ""}
+                        </Text>
+                        <TextInput
+                          accessibilityLabel="Source name"
+                          style={s.urlInput}
+                          value={sourceTitle}
+                          onChangeText={setSourceTitle}
+                          placeholder={feedTitlePreview || "Source name"}
+                          placeholderTextColor={c.muted}
+                          editable={!sourceBusy}
+                        />
+                      </View>
+                      <View style={s.formField}>
+                        <Text style={s.settingTitle}>Feed URL</Text>
+                        <TextInput
+                          accessibilityLabel="Feed URL"
+                          style={s.urlInput}
+                          value={url}
+                          onChangeText={setUrl}
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          keyboardType="url"
+                          placeholder="https://example.com/feed.xml"
+                          placeholderTextColor={c.muted}
+                          editable={!sourceBusy}
+                        />
+                      </View>
+                    </View>
+                    <View style={s.sourceOptions}>
+                      <View style={s.sourceToggle}>
+                        <View style={s.settingCopy}>
+                          <Text style={s.settingTitle}>Hide post thumbnails</Text>
+                          <Text style={s.small}>
+                            Show only headlines and text from this feed.
+                          </Text>
+                        </View>
+                        <Switch
+                          accessibilityLabel="Hide post thumbnails"
+                          value={hideThumbnails}
+                          onValueChange={setHideThumbnails}
+                          disabled={sourceBusy || iconBusy}
+                          trackColor={{ false: c.rule, true: c.yellow }}
+                          thumbColor={dark && !hideThumbnails ? c.muted : c.accentInk}
+                          ios_backgroundColor={c.rule}
+                        />
+                      </View>
+                    </View>
                     {notice ? (
                       <Text accessibilityLiveRegion="polite" style={s.small}>
                         {notice}
                       </Text>
                     ) : null}
-                    <Button
-                      title={
-                        sourceBusy
-                          ? "Checking feed…"
-                          : displayedSheet === "edit"
-                            ? "Save changes"
-                            : "Add feed"
-                      }
-                      onPress={() =>
-                        void (displayedSheet === "edit"
-                          ? saveSource()
-                          : addSource())
-                      }
-                      disabled={sourceBusy || iconBusy}
-                    />
                   </View>
                 ) : displayedSheet === "import" ? (
-                  <View style={s.addForm}>
-                    <Text style={s.body}>
-                      Choose an OPML file to import your subscriptions.
-                    </Text>
-                    <Button
-                      title={sourceBusy ? "Importing…" : "Choose OPML file"}
-                      onPress={() => void importOpml()}
-                      disabled={sourceBusy || iconBusy}
-                    />
+                  <View style={s.sheetBody}>
+                    <Text style={s.body}>Choose an OPML file to import your subscriptions.</Text>
                     {notice ? <Text style={s.small}>{notice}</Text> : null}
                   </View>
                 ) : displayedSheet === "export" ? (
-                  <View style={s.addForm}>
-                    <Text style={s.body}>
-                      {`${sources.length} source${sources.length === 1 ? "" : "s"} will be written to ${exportFilename}.`}
-                    </Text>
-                    <Text style={s.small}>
-                      {Platform.OS === "android"
-                        ? `Saved to ${opmlDestination(exportFilename)} on this device.`
-                        : Platform.OS === "web"
-                          ? `Downloaded as ${exportFilename}.`
-                          : "Shared through your device's share sheet."}
-                    </Text>
+                  <View style={s.sheetBody}>
+                    <View style={s.sheetIntro}>
+                      <Text style={s.body}>
+                        {`${sources.length} source${sources.length === 1 ? "" : "s"} will be written to ${exportFilename}.`}
+                      </Text>
+                      <Text style={s.small}>
+                        {Platform.OS === "android"
+                          ? `Saved to ${opmlDestination(exportFilename)} on this device.`
+                          : Platform.OS === "web"
+                            ? `Downloaded as ${exportFilename}.`
+                            : "Shared through your device's share sheet."}
+                      </Text>
+                    </View>
                     <View style={s.previewList}>
                       {sources.map((source, index) => (
                         <View key={source.id} style={[s.previewRow, index === sources.length - 1 && s.previewRowLast]}>
@@ -2650,20 +2746,17 @@ function RessApp() {
                         </View>
                       ))}
                     </View>
-                    <Button
-                      title="Continue"
-                      onPress={() => { setSheet(null); confirmExport(); }}
-                      disabled={sourceBusy || !sources.length}
-                    />
                   </View>
                 ) : displayedSheet === "importPreview" ? (
-                  <View style={s.addForm}>
-                    <Text style={s.body}>
-                      {`${importFeeds.length} feed${importFeeds.length === 1 ? "" : "s"} found in this OPML file.`}
-                    </Text>
-                    <Text style={s.small}>
-                      {`${importSummary.added.length} new, ${importSummary.kept.length} already followed. Existing feeds and their settings are kept.`}
-                    </Text>
+                  <View style={s.sheetBody}>
+                    <View style={s.sheetIntro}>
+                      <Text style={s.body}>
+                        {`${importFeeds.length} feed${importFeeds.length === 1 ? "" : "s"} found in this OPML file.`}
+                      </Text>
+                      <Text style={s.small}>
+                        {`${importSummary.added.length} new, ${importSummary.kept.length} already followed. Existing feeds and their settings are kept.`}
+                      </Text>
+                    </View>
                     <View style={s.previewList}>
                       {importFeeds.map((source, index) => (
                         <View key={source.url} style={[s.previewRow, index === importFeeds.length - 1 && s.previewRowLast]}>
@@ -2678,14 +2771,51 @@ function RessApp() {
                         </View>
                       ))}
                     </View>
-                    <Button
-                      title={sourceBusy ? "Importing…" : `Import ${importSummary.added.length} new feed${importSummary.added.length === 1 ? "" : "s"}`}
-                      onPress={() => void confirmImport()}
-                      disabled={sourceBusy || !importSummary.added.length}
-                    />
                   </View>
                 ) : null}
               </ScrollView>
+              <View
+                style={[
+                  s.sheetFooter,
+                  { paddingBottom: Math.max(0, 24 - insets.bottom) },
+                ]}
+              >
+                {displayedSheet === "add" || displayedSheet === "edit" ? (
+                  <Button
+                    title={
+                      sourceBusy
+                        ? "Checking feed…"
+                        : displayedSheet === "edit"
+                          ? "Save changes"
+                          : "Add feed"
+                    }
+                    onPress={() =>
+                      void (displayedSheet === "edit"
+                        ? saveSource()
+                        : addSource())
+                    }
+                    disabled={sourceBusy || iconBusy}
+                  />
+                ) : displayedSheet === "import" ? (
+                  <Button
+                    title={sourceBusy ? "Importing…" : "Choose OPML file"}
+                    onPress={() => void importOpml()}
+                    disabled={sourceBusy || iconBusy}
+                  />
+                ) : displayedSheet === "export" ? (
+                  <Button
+                    title="Continue"
+                    onPress={() => { setSheet(null); confirmExport(); }}
+                    disabled={sourceBusy || !sources.length}
+                  />
+                ) : displayedSheet === "importPreview" ? (
+                  <Button
+                    title={sourceBusy ? "Importing…" : `Import ${importSummary.added.length} new feed${importSummary.added.length === 1 ? "" : "s"}`}
+                    onPress={() => void confirmImport()}
+                    disabled={sourceBusy || !importSummary.added.length}
+                  />
+                ) : null}
+              </View>
             </SafeAreaView>
           </KeyboardAvoidingView>
         </MotionModal>
@@ -2752,9 +2882,9 @@ function createStyles(c: Palette, dark: boolean) {
       marginTop: 4,
     },
     aboutLinks: {
-      paddingHorizontal: 16,
       borderRadius: 20,
       backgroundColor: c.surface,
+      overflow: "hidden",
     },
     dialogOverlay: {
       flex: 1,
@@ -2911,9 +3041,11 @@ function createStyles(c: Palette, dark: boolean) {
     // Menu box shared by every dropdown. Position + pivot come from
     // src/ui/Dropdown.tsx. Width is content-sized there too.
     sourceMenu: {
-      backgroundColor: c.paper,
+      backgroundColor: c.surface,
       borderRadius: 18,
       padding: 8,
+      borderWidth: 1,
+      borderColor: c.rule,
       boxShadow: "0 8px 30px rgba(0,0,0,0.12)",
     },
     readerMenuRule: {
@@ -2929,6 +3061,11 @@ function createStyles(c: Palette, dark: boolean) {
       padding: 16,
       minWidth: 180,
       minHeight: 52,
+    },
+    menuItemPressed: {
+      backgroundColor: c.pressedSurface,
+      borderRadius: 12,
+      transform: [{ scale: 0.98 }],
     },
     sheetOverlay: {
       flex: 1,
@@ -2960,7 +3097,24 @@ function createStyles(c: Palette, dark: boolean) {
       paddingTop: 12,
     },
     sheetTitle: { fontFamily: f.display, color: c.ink, fontSize: 28 },
-    sheetContent: { paddingHorizontal: 24, paddingBottom: 24 },
+    sheetScroll: { flexShrink: 1 },
+    sheetContent: { paddingHorizontal: 24, paddingTop: 8, paddingBottom: 20 },
+    sheetFooter: {
+      paddingHorizontal: 24,
+      paddingTop: 12,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: c.rule,
+      backgroundColor: c.paper,
+    },
+    sheetBody: { gap: 16, paddingBottom: 4 },
+    sheetIntro: { gap: 6 },
+    formFields: { gap: 16 },
+    formField: { gap: 6 },
+    sourceOptions: {
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: c.rule,
+      paddingTop: 12,
+    },
     previewList: {
       borderRadius: 16,
       backgroundColor: c.surface,
@@ -3019,7 +3173,11 @@ function createStyles(c: Palette, dark: boolean) {
       justifyContent: "center",
       borderRadius: 24,
     },
-    pressed: { opacity: 0.7, transform: [{ scale: 0.96 }] },
+    pressed: {
+      backgroundColor: c.pressedSurface,
+      transform: [{ scale: 0.96 }],
+    },
+    navPressed: { transform: [{ scale: 0.96 }] },
     disabled: { opacity: 0.4 },
     selected: { backgroundColor: c.yellow },
     bold: { fontFamily: f.bold },
@@ -3047,9 +3205,13 @@ function createStyles(c: Palette, dark: boolean) {
       fontSize: 15,
     },
     article: {
-      marginHorizontal: 16,
+      width: "100%",
       borderBottomWidth: 1,
       borderBottomColor: c.rule,
+    },
+    articlePressArea: {
+      width: "100%",
+      paddingHorizontal: 16,
       paddingTop: 22,
       paddingBottom: 10,
     },
@@ -3095,7 +3257,7 @@ function createStyles(c: Palette, dark: boolean) {
       backgroundColor: c.paper,
     },
     nav: { flexDirection: "row", paddingTop: 8, paddingBottom: 4 },
-    navItem: { flex: 1, alignItems: "center", gap: 6, paddingVertical: 4 },
+    navItem: { flex: 1, alignItems: "center", gap: 6, paddingVertical: 4, borderRadius: 24 },
     navIcon: {
       width: 56,
       height: 32,
@@ -3108,17 +3270,24 @@ function createStyles(c: Palette, dark: boolean) {
     empty: {
       flex: 1,
       justifyContent: "center",
+      width: "100%",
       paddingHorizontal: 16,
-      paddingVertical: 24,
       alignItems: "center",
-      gap: 18,
+      gap: 10,
     },
+    emptyEntry: { width: "100%", alignItems: "center" },
+    emptyItems: { width: "100%", alignItems: "center", gap: 20 },
+    emptyLoading: { gap: 10 },
+    emptyCopyGroup: { alignItems: "center", gap: 4 },
+    emptyAction: { marginTop: 4 },
     emptyTitle: {
       fontFamily: f.display,
       fontSize: 28,
       lineHeight: 34,
       color: c.ink,
+      textAlign: "center",
     },
+    emptyCopy: { textAlign: "center" },
     skeleton: {
       height: 20,
       backgroundColor: c.surface,
@@ -3149,7 +3318,6 @@ function createStyles(c: Palette, dark: boolean) {
       alignItems: "center",
       marginBottom: 0,
     },
-    addForm: { gap: 12, paddingTop: 8, paddingBottom: 16 },
     urlInput: {
       backgroundColor: c.surface,
       padding: 16,
@@ -3165,7 +3333,6 @@ function createStyles(c: Palette, dark: boolean) {
       minHeight: SOURCE_ROW_HEIGHT,
       paddingVertical: 16,
       paddingHorizontal: 16,
-      backgroundColor: c.paper,
     },
     sourceTitle: {
       fontFamily: f.medium,
@@ -3190,7 +3357,15 @@ function createStyles(c: Palette, dark: boolean) {
       borderBottomColor: c.rule,
       borderBottomWidth: 1,
     },
+    settingRowPressed: { backgroundColor: c.pressedSurface },
     settingCopy: { flex: 1, gap: 4 },
+    sourceToggle: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: 12,
+      paddingVertical: 4,
+    },
     readingSettingsLabel: { fontFamily: f.medium, color: c.muted, fontSize: 16, lineHeight: 24, marginBottom: 12 },
     readingSettingsOption: { flex: 1, fontFamily: f.medium, color: c.ink, fontSize: 18, lineHeight: 26 },
     settingTitle: { fontFamily: f.medium, color: c.ink, fontSize: 16 },
