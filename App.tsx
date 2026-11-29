@@ -738,6 +738,7 @@ function RessApp() {
   const [notice, setNotice] = useState("");
   const [synced, setSynced] = useState("");
   const [query, setQuery] = useState("");
+  const [sourceQuery, setSourceQuery] = useState("");
   const [sourceFilter, setSourceFilter] = useState("all");
   const [selected, setSelected] = useState<Article | null>(null);
   const lastArticle = useRef(selected);
@@ -1261,6 +1262,11 @@ function RessApp() {
     setRead(next);
     void persist(keys.read, next).then(() => updateWidgets());
   }
+  const filteredSources = sources.filter((source) =>
+    `${source.title} ${source.url} ${source.category}`
+      .toLowerCase()
+      .includes(sourceQuery.trim().toLowerCase()),
+  );
   const visible = articles.filter((a) =>
     tab === "Saved"
       ? saved.includes(a.id) &&
@@ -1469,7 +1475,7 @@ function RessApp() {
         <View
           style={[
             s.search,
-            { marginTop: 12, marginBottom: 12, marginHorizontal: 16 },
+            { marginTop: 4, marginBottom: 12, marginHorizontal: 16 },
           ]}
         >
           <Search size={20} color={c.muted} />
@@ -1723,7 +1729,33 @@ function RessApp() {
               >
                 {tab === "Sources" ? (
                   <>
-                    {sources.map((source) => (
+                    {sources.length > 0 ? (
+                      <View
+                        style={[
+                          s.search,
+                          { marginTop: 4, marginBottom: 12, marginHorizontal: 16 },
+                        ]}
+                      >
+                        <Search size={20} color={c.muted} />
+                        <TextInput
+                          style={s.searchInput}
+                          value={sourceQuery}
+                          onChangeText={setSourceQuery}
+                          placeholder="Search sources"
+                          placeholderTextColor={c.muted}
+                          accessibilityLabel="Search sources"
+                          returnKeyType="search"
+                        />
+                        {sourceQuery ? (
+                          <Action
+                            icon={X}
+                            label="Clear search"
+                            onPress={() => setSourceQuery("")}
+                          />
+                        ) : null}
+                      </View>
+                    ) : null}
+                    {filteredSources.map((source) => (
                       <SourceRow
                         key={source.id}
                         source={source}
@@ -1737,6 +1769,13 @@ function RessApp() {
                         <Text style={s.emptyTitle}>No sources yet.</Text>
                         <Text style={s.body}>
                           Tap + to add a feed or import OPML.
+                        </Text>
+                      </View>
+                    ) : !filteredSources.length ? (
+                      <View style={s.empty}>
+                        <Text style={s.emptyTitle}>No sources found.</Text>
+                        <Text style={s.body}>
+                          Try another name or search term.
                         </Text>
                       </View>
                     ) : null}
@@ -2015,7 +2054,7 @@ function RessApp() {
                           />
                           <Text style={s.aboutTitle}>Ress</Text>
                           <Text style={[s.small, { marginTop: -7 }]}>Ferdinan Iydheko</Text>
-                          <Text style={s.versionBadge}>1.1.0</Text>
+                          <Text style={s.versionBadge}>1.2.0</Text>
                         </View>
                         <View style={s.aboutLinks}>
                           <SettingsRow
