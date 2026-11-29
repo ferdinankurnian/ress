@@ -17,10 +17,16 @@ type Props = {
   onNavigation: (url: string, canGoBack: boolean) => void;
   onOpenBrowser: (url: string) => void;
   renderReading: (state: ReadingState) => React.ReactNode;
+  /**
+   * Mount the WebView only after the reader has slid into place. Creating a
+   * Chromium instance during the transition steals main-thread frames on
+   * Android; the toolbar and article text still render normally meanwhile.
+   */
+  mountWeb?: boolean;
 };
 
 export const ArticleContent = forwardRef<ArticleContentHandle, Props>(function ArticleContent({
-  url, mode, colors: c, onNavigation, onOpenBrowser, renderReading,
+  url, mode, colors: c, onNavigation, onOpenBrowser, renderReading, mountWeb = true,
 }, ref) {
   const web = useRef<WebView>(null);
   const currentUrl = useRef(url);
@@ -58,7 +64,7 @@ export const ArticleContent = forwardRef<ArticleContentHandle, Props>(function A
   }, [loaded, failed, retryCount]);
 
   useEffect(() => {
-    if (mode !== "reading") return;
+    if (mode !== "reading" || !mountWeb) return;
     setExtracting(true);
     setUnavailable(false);
     // Re-extract on every toggle, including pages rendered after the load event.
@@ -77,7 +83,7 @@ export const ArticleContent = forwardRef<ArticleContentHandle, Props>(function A
       if (extractionTimer.current) clearTimeout(extractionTimer.current);
       extractionTimer.current = null;
     };
-  }, [mode, retryCount, activeUrl]);
+  }, [mode, retryCount, activeUrl, mountWeb]);
 
   function retry() {
     setFailed(false);
@@ -94,7 +100,7 @@ export const ArticleContent = forwardRef<ArticleContentHandle, Props>(function A
       accessibilityElementsHidden={mode === "reading"}
       importantForAccessibility={mode === "reading" ? "no-hide-descendants" : "auto"}
     >
-      <WebPage
+      {mountWeb ? <WebPage
         ref={web}
         source={{ uri: safeUrl(url) }}
         style={{ flex: 1, backgroundColor: c.paper }}
@@ -159,7 +165,7 @@ export const ArticleContent = forwardRef<ArticleContentHandle, Props>(function A
           setUnavailable(false);
           void cachePage(extracted, canGoBack.current ? undefined : url).catch(() => {});
         }}
-      />
+      /> : <View style={{ flex: 1, backgroundColor: c.paper }} />}
       {!loaded || failed ? <View style={[StyleSheet.absoluteFill, styles.status, { backgroundColor: c.paper }]}>
         {failed ? <>
           <Text style={[styles.title, { color: c.ink }]}>Couldn't load this page</Text>

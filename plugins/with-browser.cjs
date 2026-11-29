@@ -16,6 +16,13 @@ module.exports = (config) => {
     return mod;
   });
   config = withMainApplication(config, (mod) => {
+    const packageImport = 'import dev.iydheko.ress.RessBrowserPackage';
+    if (!mod.modResults.contents.includes(packageImport)) {
+      mod.modResults.contents = mod.modResults.contents.replace(
+        /^(package [^\n]+\n)/,
+        `$1\n${packageImport}\n`,
+      );
+    }
     if (!mod.modResults.contents.includes('add(RessBrowserPackage())')) {
       mod.modResults.contents = mod.modResults.contents.replace(
         'PackageList(this).packages.apply {',

@@ -2,6 +2,7 @@
 import React from "react";
 import { NativeModules, TurboModuleRegistry } from "react-native";
 import type { WidgetTaskHandlerProps } from "react-native-android-widget";
+import type { Article } from "../data/feeds";
 import {
   loadLibrary,
   refreshFeeds,
@@ -9,6 +10,7 @@ import {
   removeWidgetSettings,
 } from "../data/store";
 import { resolveTheme } from "../ui/theme";
+import type { ThumbnailLayout } from "../ui/articleImages";
 import { prepareArticleImages } from "../ui/prepareArticleImages";
 import { widgetImage } from "./images";
 
@@ -37,13 +39,18 @@ export async function renderWidgetSnapshot(
     ? preferences.sourceId
     : "all";
   const active = new Set(state.sources.map((s) => s.id));
+  const hidden = new Set(
+    state.sources.filter((source) => source.hideThumbnails).map((source) => source.id),
+  );
   const filtered = state.articles.filter(
     (a) =>
       active.has(a.sourceId) &&
       (widgetSource === "all" || a.sourceId === widgetSource) &&
       (!preferences.unreadOnly || !state.read.includes(a.id)),
   ).sort((a, b) => (Date.parse(b.date) || 0) - (Date.parse(a.date) || 0)).slice(0, 10);
-  const prepared = images ? await prepareArticleImages(filtered) : filtered;
+  const prepared: (Article & { thumbnailLayout?: ThumbnailLayout })[] = images
+    ? await prepareArticleImages(filtered)
+    : filtered;
   const articles = prepared.map((article) => ({
     ...article,
     favicon:
@@ -59,11 +66,17 @@ export async function renderWidgetSnapshot(
         while (next < filtered.length && Date.now() < deadline) {
           const index = next++;
           const article = prepared[index];
+          const hiddenImage = hidden.has(article.sourceId);
           const [favicon, image] = await Promise.all([
             widgetImage(articles[index].favicon || article.favicon),
-            widgetImage(article.image),
+            widgetImage(hiddenImage ? undefined : article.image),
           ]);
-          articles[index] = { ...article, favicon, image };
+          articles[index] = {
+            ...article,
+            favicon,
+            image: hiddenImage ? "" : image,
+            thumbnailLayout: hiddenImage ? "hidden" : article.thumbnailLayout,
+          };
         }
       }),
     );

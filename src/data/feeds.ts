@@ -6,6 +6,7 @@ export type Source = {
   category: string;
   icon?: string;
   customIcon?: string;
+  hideThumbnails?: boolean;
 };
 export type Article = {
   id: string;

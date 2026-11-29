@@ -17,6 +17,22 @@ test("OPML export round trips titles, categories, and URL entities", () => {
   expect(parseOpml(exportOpml(sources))).toEqual(sources.map(source => ({ ...source, id: source.url })));
 });
 
+test("OPML keeps local-only source settings on import and does not export them", () => {
+  const current: Source[] = [
+    {
+      id: "https://quiet.test/rss",
+      title: "Quiet feed",
+      category: "Feeds",
+      url: "https://quiet.test/rss",
+      hideThumbnails: true,
+      customIcon: "file://icon.png",
+    },
+  ];
+  const imported = parseOpml(exportOpml(current));
+  expect(imported[0]).not.toHaveProperty("hideThumbnails");
+  expect(mergeImportedSources(imported, current)[0]).toEqual(current[0]);
+});
+
 test("export filenames are dated and stable", () => {
   expect(opmlFilename(new Date("2026-11-04T12:00:00Z"))).toBe("ress-2026-11-04.opml");
 });

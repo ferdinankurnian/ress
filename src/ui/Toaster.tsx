@@ -1,16 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
-import {
-  AccessibilityInfo,
-  Animated,
-  Easing,
-  PanResponder,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Gesture, GestureDetector } from "react-native-gesture-handler";
+import Animated, { interpolate, runOnJS, useAnimatedStyle, useReducedMotion, useSharedValue, withSpring, withTiming } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { theme, type Palette } from "./theme";
+import { spring, timing } from "../theme/motion";
 
 const f = theme.font;
 
@@ -90,69 +84,39 @@ function ToastCard({
   depth: number;
   onDismiss: () => void;
 }) {
-  const progress = useRef(new Animated.Value(0)).current;
-  const lift = useRef(new Animated.Value(depth)).current;
-  const drag = useRef(new Animated.Value(0)).current;
+  const progress = useSharedValue(0);
+  const lift = useSharedValue(depth);
+  const drag = useSharedValue(0);
+  const reducedMotion = useReducedMotion();
   const exiting = useRef(false);
   const dragging = useRef(false);
-  const reducedMotion = useRef(false);
   const onDismissRef = useRef(onDismiss);
   onDismissRef.current = onDismiss;
 
-  const animate = (
-    value: Animated.Value,
-    toValue: number,
-    duration: number,
-    easing = Easing.out(Easing.cubic),
-  ) =>
-    Animated.timing(value, {
-      toValue,
-      duration: reducedMotion.current ? 0 : duration,
-      easing,
-      useNativeDriver: true,
-      isInteraction: false,
-    });
-
   useEffect(() => {
-    let active = true;
-    void AccessibilityInfo.isReduceMotionEnabled()
-      .then((value) => {
-        if (active) reducedMotion.current = value;
-      })
-      .catch(() => {});
-    const subscription = AccessibilityInfo.addEventListener(
-      "reduceMotionChanged",
-      (value) => {
-        reducedMotion.current = value;
-      },
-    );
-    animate(progress, 1, 240).start();
-    return () => {
-      active = false;
-      subscription.remove();
-    };
+    progress.value = reducedMotion ? withTiming(1, timing.fade) : withSpring(1, spring.smooth);
   }, [progress]);
 
   useEffect(() => {
-    animate(lift, depth, 200).start();
+    lift.value = withSpring(depth, spring.smooth);
   }, [depth, lift]);
 
-  function finish() {
+  function finish(velocityY = 0) {
     if (exiting.current) return;
     exiting.current = true;
-    Animated.parallel([
-      animate(progress, 0, 180, Easing.in(Easing.cubic)),
-      animate(drag, EXIT_TRAVEL, 180, Easing.in(Easing.cubic)),
-    ]).start(({ finished }) => {
-      if (finished) onDismissRef.current();
-    });
+    const done = (completed?: boolean) => { if (completed) onDismissRef.current(); };
+    if (reducedMotion) {
+      progress.value = withTiming(0, timing.fade, (completed) => runOnJS(done)(completed));
+    } else {
+      progress.value = withSpring(0, spring.smooth, (completed) => runOnJS(done)(completed));
+      drag.value = withSpring(EXIT_TRAVEL, { ...spring.smooth, velocity: velocityY });
+    }
   }
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const schedule = () => {
       timer = setTimeout(() => {
-        // A toast held under a finger waits for the gesture to end.
         if (dragging.current) schedule();
         else finish();
       }, LIFETIME);
@@ -161,80 +125,43 @@ function ToastCard({
     return () => clearTimeout(timer);
   }, []);
 
-  const pan = useRef(
-    PanResponder.create({
-      onMoveShouldSetPanResponder: (_event, gesture) =>
-        !exiting.current &&
-        gesture.dy < -6 &&
-        Math.abs(gesture.dy) > Math.abs(gesture.dx),
-      onPanResponderGrant: () => {
-        dragging.current = true;
-      },
-      onPanResponderMove: (_event, gesture) =>
-        drag.setValue(Math.min(0, gesture.dy)),
-      onPanResponderRelease: (_event, gesture) => {
-        dragging.current = false;
-        if (gesture.dy < -SWIPE_DISMISS || gesture.vy < -0.8) finish();
-        else
-          Animated.spring(drag, {
-            toValue: 0,
-            damping: 26,
-            stiffness: 260,
-            useNativeDriver: true,
-          }).start();
-      },
-      onPanResponderTerminate: () => {
-        dragging.current = false;
-        Animated.spring(drag, {
-          toValue: 0,
-          damping: 26,
-          stiffness: 260,
-          useNativeDriver: true,
-        }).start();
-      },
-    }),
-  ).current;
-
-  const enterTranslate = progress.interpolate({
-    inputRange: [0, 1],
-    outputRange: [-16, 0],
-  });
-  const liftTranslate = Animated.multiply(lift, -12);
-  const translateY = Animated.add(
-    enterTranslate,
-    Animated.add(liftTranslate, drag),
-  );
-  const scale = lift.interpolate({
-    inputRange: [0, 1, 2],
-    outputRange: [1, 0.94, 0.88],
-    extrapolate: "clamp",
-  });
-  const stackOpacity = lift.interpolate({
-    inputRange: [0, 1, 2],
-    outputRange: [1, 0.65, 0.3],
-    extrapolate: "clamp",
-  });
-  const dragOpacity = drag.interpolate({
-    inputRange: [EXIT_TRAVEL, 0],
-    outputRange: [0, 1],
-    extrapolate: "clamp",
-  });
+  const finishOnJS = (velocityY: number) => finish(velocityY);
+  const setDragging = (value: boolean) => { dragging.current = value; };
+  const pan = Gesture.Pan()
+    .enabled(!exiting.current && depth === 0)
+    .activeOffsetY(-6)
+    .failOffsetX([-12, 12])
+    .onBegin(() => runOnJS(setDragging)(true))
+    .onUpdate((event) => { drag.value = Math.min(0, event.translationY); })
+    .onEnd((event) => {
+      runOnJS(setDragging)(false);
+      if (event.translationY < -SWIPE_DISMISS || event.velocityY < -800) runOnJS(finishOnJS)(event.velocityY);
+      else drag.value = withSpring(0, { ...spring.smooth, velocity: event.velocityY });
+    })
+    .onFinalize((event, success) => {
+      runOnJS(setDragging)(false);
+      if (!success) drag.value = withSpring(0, { ...spring.smooth, velocity: event.velocityY });
+    });
+  const cardStyle = useAnimatedStyle(() => ({
+    transform: reducedMotion ? [] : [
+      { translateY: -16 * (1 - progress.value) - 12 * lift.value + drag.value },
+      { scale: interpolate(lift.value, [0, 1, 2], [1, 0.94, 0.88], "clamp") },
+    ],
+    opacity: reducedMotion ? progress.value : interpolate(lift.value, [0, 1, 2], [1, 0.65, 0.3], "clamp") * interpolate(drag.value, [EXIT_TRAVEL, 0], [0, 1], "clamp"),
+  }));
   return (
     <View pointerEvents="box-none" style={styles.slot}>
-      <Animated.View
-        {...(depth === 0 ? pan.panHandlers : {})}
+      <GestureDetector gesture={pan}><Animated.View
         pointerEvents={depth === 0 ? "auto" : "none"}
         collapsable={false}
-        style={{
-          transform: [{ translateY }, { scale }],
-          opacity: Animated.multiply(stackOpacity, dragOpacity),
-        }}
+        style={[{
+        }, cardStyle]}
       >
         <Pressable
           accessibilityRole="alert"
           accessibilityLiveRegion="polite"
           accessibilityLabel={message}
-          onPress={finish}
+          onPress={() => finish()}
           style={[
             styles.card,
             {
@@ -248,7 +175,7 @@ function ToastCard({
             {message}
           </Text>
         </Pressable>
-      </Animated.View>
+      </Animated.View></GestureDetector>
     </View>
   );
 }

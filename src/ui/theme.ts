@@ -9,6 +9,7 @@ export const theme = {
     rule: "#D5D5C5",
     yellow: "#F5D547",
     yellowSoft: "#F3EAB6",
+    pressedSurface: "#F3EAB6",
     error: "#9C3626",
     white: "#FFFEF7",
     transparent: "transparent",
@@ -38,6 +39,7 @@ export const darkColors: Palette = {
   rule: "#3A3D31",
   yellow: "#F5D547",
   yellowSoft: "#302D1D",
+  pressedSurface: "#302D1D",
   error: "#B94A35",
   white: "#FFFEF7",
   transparent: "transparent",
@@ -56,12 +58,12 @@ export function resolveTheme(
 const plainLight: Palette = {
   ...theme.color,
   paper: "#FFFFFF", surface: "#F2F2F2", ink: "#242424",
-  muted: "#636363", rule: "#D6D6D6",
+  muted: "#636363", rule: "#D6D6D6", pressedSurface: "#E6E6E6",
 };
 const plainDark: Palette = {
   ...darkColors,
   paper: "#000000", surface: "#1C1C1C", ink: "#F2F2F2",
-  muted: "#AAAAAA", rule: "#333333",
+  muted: "#AAAAAA", rule: "#333333", pressedSurface: "#292929",
 };
 export function colorsFor(
   scheme: "light" | "dark",
